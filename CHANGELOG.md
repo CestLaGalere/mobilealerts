@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **feat**: `scripts/backfill_statistics.py`, a separate script, not part of the integration. It compares Home Assistant's hourly statistics of the Mobile Alerts entities with the history the Mobile Alerts cloud keeps (90 days, or as far back as a sensor's page on the Mobile Alerts website offers), and imports the hours Home Assistant is missing after asking. Temperature, humidity, air pressure, CO2, wind speed and gusts, wind direction (averaged as angles) and rain (totals, with sums that continue Home Assistant's). See [Statistics from the Mobile Alerts cloud](docs/backfill.md).
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
 - **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
 
