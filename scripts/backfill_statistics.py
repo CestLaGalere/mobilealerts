@@ -85,7 +85,7 @@ REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data, as the web viewer's start page states. Only
 # where a device's page doesn't name its earliest date, and for estimates:
-# the pages say otherwise for some types (e.g. 18: since 2014)
+# the pages say otherwise for some types (e.g. 08 and 18: since 2014)
 STANDARD_DAYS = 90
 PRO_MONTHS = 18
 PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
@@ -1455,20 +1455,26 @@ async def _async_compare(
         times = sorted(device.rows)
         hold = hold_time(times)
         # The range's months on the page clock. Where the data starts later
-        # (the cloud's oldest, or a new sensor), from its first whole hour:
-        # the hour before lacks what came before the first message
-        start = page_clock(device.months[-1]) - report.offset
+        # (the cloud's oldest, a new sensor, a rain gauge while dry): means
+        # from the first whole hour, as the hour before lacks what came
+        # before the first message; totals (rain) from the first message's
+        # hour, as a total at the hour's end is exact
+        begin = page_clock(device.months[-1]) - report.offset
         first = times[0] - report.offset
-        if first - start > hold:
-            start = _whole_hour(first)
+        start = _whole_hour(first) if first - begin > hold else begin
+        sum_start = first.replace(minute=0, second=0, microsecond=0)
+        # The earliest hour any of its entities is compared from
+        first_hour = min(
+            sum_start if entity.key in SUM_KEYS else start for entity in device.entities
+        )
         end = min(
             page_clock(next_month(device.months[0])) - report.offset, report.until
         )
-        end = max(end, start)  # in a month's first hours: none of it yet
+        end = max(end, first_hour)  # in a month's first hours: none of it yet
         report.compared = (
-            (min(start, report.compared[0]), max(end, report.compared[1]))
+            (min(first_hour, report.compared[0]), max(end, report.compared[1]))
             if report.compared
-            else (start, end)
+            else (first_hour, end)
         )
         samples: dict[str, list[tuple[datetime, float]]] = {}
         for time in times:
@@ -1503,7 +1509,7 @@ async def _async_compare(
                     if device.earliest
                     else oldest_data(device.device_id, now)
                 )
-                span = min(start, _whole_hour(oldest))
+                span = min(sum_start, _whole_hour(oldest))
                 entity.chain = total_chain(
                     [
                         (time, total)
@@ -1521,12 +1527,12 @@ async def _async_compare(
                 cloud = {
                     hour: Stat(total, total, total)
                     for hour, (total, _) in hourly_totals(entity.chain, end).items()
-                    if start <= hour
+                    if sum_start <= hour
                 }
                 ha = {
                     hour: Stat(total, total, total)
                     for hour, (total, _) in entity.ha_totals.items()
-                    if start <= hour < end
+                    if sum_start <= hour < end
                 }
             else:
                 cloud = {

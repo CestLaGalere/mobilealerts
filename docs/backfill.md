@@ -21,7 +21,7 @@ It shows a report first: which hours Home Assistant is missing and which differ.
   - **Battery, last seen, contacts, water and power:** these have no statistics.
 - **How far back:** as far as each sensor's page on the website offers dates, and back to where its data starts. The website's date pickers can't go further back either. In December 2026 that was:
   - 90 days for most sensors (types 03, 07 and 12 were checked);
-  - since 2014 for the air pressure sensors (type 18): there the script reads back to the first month without data.
+  - since 2014 for the air pressure sensors (type 18) and the rain gauges (type 08): there the script reads back to the first month without data.
 
   The website's start page states 90 days, 18 months for the Pro sensors. The script uses that only if a sensor's page doesn't name its earliest date. The report shows what it found per sensor.
 
@@ -114,7 +114,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 
 ## The report
 
-- **Devices:** per sensor, its name from the app, the number of messages, the oldest message, the months read, and which column went to which entity. *none in 2026-08*: the oldest month read had no data, so the script stopped there (or the sensor's data starts later than the website offers). *the website from 2026-09-07*: the earliest date the sensor's page offers. Hours are compared from the first whole hour after the oldest message. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
+- **Devices:** per sensor, its name from the app, the number of messages, the oldest message, the months read, and which column went to which entity. *none in 2026-08*: the oldest month read had no data, so the script stopped there (or the sensor's data starts later than the website offers). *the website from 2026-09-07*: the earliest date the sensor's page offers. Hours are compared from the first whole hour after the oldest message, as the hour before lacks what came before it; rain from the oldest message's own hour, as its total at the hour's end is exact. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
 - **Hours** per entity, compared from … to … (in Home Assistant's time zone, as the header says):
   - **missing**: the cloud has the hour, Home Assistant doesn't;
   - **same**: mean, min and max within the tolerance (rain: the total at the hour's end);
