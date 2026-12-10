@@ -5,6 +5,7 @@ integrates home assistant to the mobilealerts sensor reading service
 ## Documentation
 
 - **[Supported Devices](docs/supported_devices.md)** - Complete list of all supported Mobile Alerts devices and their measurement keys
+- **[Statistics from the Mobile Alerts cloud](docs/backfill.md)** - A separate script that fills in Home Assistant's hourly statistics from the history the Mobile Alerts cloud keeps, e.g. for the time before you set up the integration
 
 ## Version history
 
