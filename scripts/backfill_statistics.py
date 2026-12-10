@@ -11,8 +11,8 @@ What it does:
    metadata and their hourly statistics.
 2. Reads the web viewer (https://measurements.mobile-alerts.eu) with the phone
    ID: the overview, then per device its page and one page per month, back
-   to the earliest date its page offers (90 days for most sensors, since
-   2014 for some) and to the first month without data.
+   to the first month without data (or to --from): also before the earliest
+   date its page offers (90 days for most sensors, since 2014 for some).
 3. Finds the columns and the page's time offset by looking for the device's
    last reading from the documented API among the rows.
 4. Computes hourly mean, min and max the way Home Assistant does (for rain:
@@ -23,8 +23,10 @@ What it does:
    also the hours that differ, replacing Home Assistant's.
 
 The web viewer is a website, not an API. It answers only browsers, so the
-requests carry one fixed browser identity, one at a time with a pause. The run
-stops at the first refusal (HTTP 403 or 429) or changed page: no workarounds.
+requests carry one fixed browser identity, one at a time and at most one a
+second (--pause), however fast the website answers. At the first refusal
+(HTTP 403 or 429) no more requests are sent, and what was read before is
+compared; at a changed page or another error the run stops. No workarounds.
 The cloud logs the overview query in the app's action log (one entry per run).
 
 The phone ID is asked for (hidden input) or read from MOBILE_ALERTS_PHONE_ID,
@@ -42,11 +44,13 @@ import bisect
 import calendar
 import cmath
 import contextlib
+import email.utils
 import getpass
 import itertools
 import math
 import os
 import re
+import shlex
 import statistics
 import sys
 from collections import Counter
@@ -54,6 +58,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from html.parser import HTMLParser
+from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -80,7 +85,7 @@ BROWSER_HEADERS = {
     "Accept-Language": "de-DE,de;q=0.8,en;q=0.5",
 }
 
-PAUSE = 3.0  # seconds between two website requests
+PAUSE = 3.0  # seconds from one website request's start to the next's
 REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data, as the web viewer's start page states. Only
@@ -96,6 +101,8 @@ RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
 HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
 MAX_OFFSET = 14 * 3600  # seconds between page time and UTC, at most
 UNCHECKED = "its last reading from the API isn't on the page (columns unchecked)"
+NOT_READ = "not read: the website refused before"
+NOT_CHECKED = "its last reading's month not read: the website refused before"
 WINDOW = timedelta(minutes=5)  # Home Assistant's short-term statistics
 HOUR = timedelta(hours=1)
 
@@ -265,6 +272,32 @@ class StopError(Exception):
 
 class WebsiteError(StopError):
     """The website refused, failed or changed."""
+
+
+class RefusedError(WebsiteError):
+    """The website refused a request (HTTP 403 or 429)."""
+
+    def __init__(self, status: int, retry_after: str | None = None) -> None:
+        """The reason, and how long the website asks to wait if it says."""
+        if status == 429:
+            text = "the website wants fewer requests (HTTP 429)"
+        else:
+            text = "the website refused the request (HTTP 403)"
+        if wait := _wait_text(retry_after):
+            text += f", it asks to wait {wait}"
+        super().__init__(text)
+
+
+def _wait_text(value: str | None) -> str | None:
+    """A Retry-After header as text: seconds, or an HTTP date; None if neither."""
+    value = (value or "").strip()
+    if value.isdigit():
+        return _duration(int(value))
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return f"until {when.replace(tzinfo=when.tzinfo or UTC).astimezone(UTC):%H:%M} UTC"
 
 
 class UnknownPhoneIdError(StopError):
@@ -554,7 +587,7 @@ def _duration(seconds: float) -> str:
 
 
 class WebViewer:
-    """The web viewer, one request at a time with a pause in between."""
+    """The web viewer, one request at a time, at most one every `pause` seconds."""
 
     def __init__(
         self,
@@ -563,6 +596,7 @@ class WebViewer:
         pause: float = PAUSE,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         progress: Callable[[str], None] = _quiet,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
         """Use a session of its own (cookies), for the website only."""
         self._session = session
@@ -570,6 +604,9 @@ class WebViewer:
         self._pause = pause
         self._sleep = sleep
         self._progress = progress
+        self._clock = clock
+        self._first: float | None = None  # the first request's start
+        self._started: float | None = None  # the last request's start
         self.requests = 0
         self.planned = 0  # requests of the whole run, as far as known
 
@@ -583,8 +620,15 @@ class WebViewer:
         data: dict[str, str] | None = None,
         referer: str | None = None,
     ) -> str:
-        if self.requests:
-            await self._sleep(self._pause)
+        # From start to start: quick answers (e.g. a month with few
+        # messages) don't make the requests come faster
+        if self._started is not None:
+            wait = self._started + self._pause - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+        self._started = self._clock()
+        if self._first is None:
+            self._first = self._started
         self.requests += 1
         self._progress(f"Website {self.requests}/{self.planned}: {label}")
         headers = dict(BROWSER_HEADERS)
@@ -599,10 +643,10 @@ class WebViewer:
                     method, self._url + path, params=params, data=data, headers=headers
                 ) as response,
             ):
-                if response.status == 403:
-                    raise WebsiteError("the website refused the request (HTTP 403)")
-                if response.status == 429:
-                    raise WebsiteError("the website wants fewer requests (HTTP 429)")
+                if response.status in (403, 429):
+                    raise RefusedError(
+                        response.status, response.headers.get("Retry-After")
+                    )
                 if response.status != 200:
                     raise WebsiteError(f"the website answered HTTP {response.status}")
                 return await response.text()
@@ -617,6 +661,13 @@ class WebViewer:
             raise WebsiteError(
                 f"connection to the website failed ({type(err).__name__})"
             ) from None
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds from the first request's start to the last one's."""
+        if self._first is None or self._started is None:
+            return 0.0
+        return self._started - self._first
 
     async def async_overview(self, phone_id: str) -> Overview:
         """The start page (cookies), then the phone's overview."""
@@ -1053,6 +1104,16 @@ class Options:
     )
 
 
+@dataclass(frozen=True)
+class Hold:
+    """Of a sum (rain): one of Home Assistant's hours an overwrite would make negative."""
+
+    hour: datetime
+    rain: float  # what the hour would get: below 0
+    total: float  # Home Assistant's total at its end
+    before: float  # the cloud's total at the end of the imported hour before
+
+
 @dataclass
 class Entity:
     """An entity of the integration with statistics, and its comparison."""
@@ -1075,6 +1136,9 @@ class Entity:
     chain: list[tuple[datetime, float, float]] = field(default_factory=list)
     covered: datetime | None = None
     ha_totals: dict[datetime, tuple[float, float]] = field(default_factory=dict)
+    # Its hours after the compared ones (not compared yet), if some differ
+    ha_recent: dict[datetime, tuple[float, float]] = field(default_factory=dict)
+    hold: Hold | None = None  # why its hours that differ aren't overwritten
 
     @property
     def missing(self) -> int:
@@ -1110,6 +1174,11 @@ class Report:
     devices: list[Device] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     requests: int = 0
+    web_seconds: float = 0.0  # from the first website request to the last
+    refusal: str | None = None  # why the website stopped the reading
+    # After a refusal: the devices not read to their end, each with the
+    # newest month it still needs
+    unread: dict[str, date] = field(default_factory=dict)
     offset: timedelta | None = None
     time_field: str = "ts"
     compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
@@ -1124,6 +1193,7 @@ async def async_report(
     now: datetime | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     progress: Callable[[str], None] = _quiet,
+    clock: Callable[[], float] = monotonic,
 ) -> Report:
     """Compare the cloud's history with Home Assistant's statistics.
 
@@ -1146,7 +1216,7 @@ async def async_report(
         )
         if devices:
             await _async_read_website(
-                session, options, report, devices, now, sleep, progress
+                session, options, report, devices, now, sleep, progress, clock
             )
             _apply_offset(report, devices)
         if devices:
@@ -1243,6 +1313,7 @@ async def _async_read_website(
     now: datetime,
     sleep: Callable[[float], Awaitable[Any]],
     progress: Callable[[str], None],
+    clock: Callable[[], float],
 ) -> None:
     """The overview, then per device its page and its months."""
     progress(f"API: last readings of {_count(len(devices), 'sensor')}")
@@ -1250,7 +1321,9 @@ async def _async_read_website(
         session, options.api_url, list(devices)
     )
     async with aiohttp.ClientSession() as web_session:
-        viewer = WebViewer(web_session, options.web_url, options.pause, sleep, progress)
+        viewer = WebViewer(
+            web_session, options.web_url, options.pause, sleep, progress, clock
+        )
         viewer.planned = 2
         try:
             overview = await viewer.async_overview(options.phone_id)
@@ -1280,13 +1353,17 @@ async def _async_read_website(
                     f"Website: {_count(len(to_read), 'sensor')},"
                     f" {_count(remaining, 'request')}, one every"
                     f" {options.pause:g} s (about"
-                    f" {_duration(remaining * (options.pause + 1))})"
+                    # A month page takes about 1 s to come
+                    f" {_duration(remaining * max(options.pause, 1))})"
                 )
+            results, refusal, report.unread = await _async_read_devices(
+                viewer, overview, to_read, options, now
+            )
+            if refusal:
+                report.refusal = str(refusal)
+                progress(f"Website: stopped, {refusal}; comparing what was read")
             for device, measurement in to_read:
-                why = await _async_read_device(
-                    viewer, overview, device, measurement, options, now
-                )
-                if why:
+                if why := results[device.device_id]:
                     _skip(report, devices, device.device_id, why)
                     progress(f"  {device.name}: left out, {why}")
                     if why == UNCHECKED:
@@ -1295,44 +1372,113 @@ async def _async_read_website(
                     progress(f"  {device.name}: {_count(len(device.rows), 'message')}")
         finally:
             report.requests = viewer.requests
+            report.web_seconds = viewer.elapsed
 
 
-async def _async_read_device(
+@dataclass
+class _Reading:
+    """A device being read: its months still to read and its pages so far."""
+
+    device: Device
+    measurement: dict[str, Any]
+    months: list[date]  # newest first
+    estimate: int
+    tables: list[Table]
+    done: bool = False  # read to its end
+
+
+async def _async_read_devices(
     viewer: WebViewer,
     overview: Overview,
-    device: Device,
-    measurement: dict[str, Any],
+    to_read: list[tuple[Device, dict[str, Any]]],
     options: Options,
     now: datetime,
+) -> tuple[dict[str, str | None], RefusedError | None, dict[str, date]]:
+    """The devices' pages, their months and column checks.
+
+    As a browser: a device's page first (today), then its months back. Not
+    only as far as the page offers (its earliest date is only reported): to
+    the first month without data, except the newest (a month that has just
+    begun); with --from, every month back to it.
+
+    The months in turns: each device's newest, then each one's next, and so
+    on. So the requests for one sensor are spread over the run, and when the
+    website refuses one, every device read so far has its newest months: no
+    more requests then, the devices keep what was read.
+
+    Returns why each device is left out (None: it isn't), the refusal, and
+    after a refusal the devices not read to their end, each with the newest
+    month it still needs (to read on in another run).
+    """
+    results: dict[str, str | None] = {}
+    readings = []
+    refusal = None
+    try:
+        for device, measurement in to_read:
+            months = _months(device.device_id, measurement, options, now, EARLIEST)
+            if not months:
+                results[device.device_id] = "no data in the range"
+                continue
+            table = await viewer.async_device_page(overview, device.device_id)
+            device.earliest = table.earliest
+            device.months = []
+            estimate = _estimate(device.device_id, measurement, options, now)
+            readings.append(_Reading(device, measurement, months, estimate, [table]))
+        turn = list(readings)
+        while turn:
+            for reading in list(turn):
+                device, month = reading.device, reading.months[0]
+                if len(device.months) >= reading.estimate:
+                    viewer.planned += 1
+                table = await viewer.async_month(overview, device.device_id, month)
+                reading.months.pop(0)
+                reading.tables.append(table)
+                device.months.append(month)
+                ended = (
+                    options.first_month is None
+                    and len(device.months) > 1
+                    and not _has_data(table, month)
+                )  # before the sensor sent (or a month it didn't)
+                if ended or not reading.months:
+                    viewer.planned -= max(0, reading.estimate - len(device.months))
+                    reading.done = True
+                    turn.remove(reading)
+    except RefusedError as err:
+        refusal = err
+    for reading in readings:
+        if not reading.device.months:
+            continue
+        try:
+            why = await _async_check(viewer, overview, reading, now, refusal is None)
+        except RefusedError as err:
+            refusal = err
+            why = await _async_check(viewer, overview, reading, now, False)
+        results[reading.device.device_id] = why
+    unread: dict[str, date] = {}
+    for device, measurement in to_read:
+        why = results.setdefault(device.device_id, NOT_READ)
+        if why in (NOT_READ, NOT_CHECKED):  # from its newest month
+            unread[device.device_id] = _months(
+                device.device_id, measurement, options, now, EARLIEST
+            )[0]
+    for reading in readings:
+        if not reading.done and results[reading.device.device_id] is None:
+            unread[reading.device.device_id] = reading.months[0]
+    return results, refusal, unread
+
+
+async def _async_check(
+    viewer: WebViewer,
+    overview: Overview,
+    reading: _Reading,
+    now: datetime,
+    more: bool = True,
 ) -> str | None:
-    """A device's page, its months and the column check; why it's left out."""
-    if not _months(device.device_id, measurement, options, now, EARLIEST):
-        return "no data in the range"
-    # As a browser: the device's page first (today), then the months back
-    # to the earliest date the page offers (as stated, if it names none)
-    tables = [await viewer.async_device_page(overview, device.device_id)]
-    device.earliest = tables[0].earliest
-    earliest = (
-        device.earliest.date()
-        if device.earliest
-        else oldest_month(device.device_id, now)
-    )
-    months = _months(device.device_id, measurement, options, now, earliest)
-    estimate = _estimate(device.device_id, measurement, options, now)
-    device.months = []
-    found = False
-    for month in months:
-        if len(device.months) >= estimate:
-            viewer.planned += 1
-        tables.append(await viewer.async_month(overview, device.device_id, month))
-        device.months.append(month)
-        if _has_data(tables[-1], month):
-            found = True
-        elif found and options.first_month is None:
-            break  # before the sensor sent (a page may offer years more)
-    viewer.planned -= max(0, estimate - len(device.months))
-    if not device.months:
-        return "no data in the range"
+    """A device's column check on its pages; why it's left out.
+
+    `more`: whether it may read more months for the check.
+    """
+    device, measurement, tables = reading.device, reading.measurement, reading.tables
     device.oldest_month_empty = not _has_data(tables[-1], device.months[-1])
     same = _combine(device, tables, measurement)
     # The last reading's row not found: it's on a month not read (e.g. with
@@ -1344,7 +1490,7 @@ async def _async_read_device(
         for seconds in (-MAX_OFFSET, MAX_OFFSET)
     }
     for month in dict.fromkeys([seen.date().replace(day=1), *sorted(near)]):
-        if not same or device.check is not None:
+        if not same or device.check is not None or not more:
             break
         if month in device.months or month > now.date().replace(day=1):
             continue
@@ -1354,7 +1500,7 @@ async def _async_read_device(
     if not same:
         return "its pages have different columns"
     if device.check is None:
-        return UNCHECKED
+        return UNCHECKED if more else NOT_CHECKED
     rain, flips = (_number(measurement.get(key)) for key in ("r", "rf"))
     device.flips_from_rain = (
         rain is not None and flips is not None and round(rain / RAIN_PER_FLIP) == flips
@@ -1416,10 +1562,15 @@ def _months(
 def _estimate(
     device_id: str, measurement: dict[str, Any], options: Options, now: datetime
 ) -> int:
-    """The number of months to read of a device, by what the website states."""
-    return len(
-        _months(device_id, measurement, options, now, oldest_month(device_id, now))
-    )
+    """The months to read of a device: with --from, all back to it.
+
+    Without: as the website states, and the month before, without data, that
+    ends the reading.
+    """
+    if options.first_month:
+        return len(_months(device_id, measurement, options, now, EARLIEST))
+    stated = _months(device_id, measurement, options, now, oldest_month(device_id, now))
+    return len(stated) + 1
 
 
 def _skip(report: Report, devices: dict[str, Device], device_id: str, why: str) -> None:
@@ -1546,6 +1697,13 @@ async def _async_compare(
                 }
                 ha = await _async_ha_hours(hass, entity, start, end)
             _compare(entity, cloud, ha, report.tolerances[entity.unit])
+            if entity.key in SUM_KEYS and entity.differences:
+                # Home Assistant's later hours, e.g. its first after a time it
+                # wasn't running: an overwrite mustn't make their rain negative
+                entity.ha_recent = await _async_ha_totals(
+                    hass, entity, report.until, now
+                )
+                entity.hold = overwrite_hold(entity)
 
 
 def _whole_hour(moment: datetime) -> datetime:
@@ -1692,11 +1850,30 @@ def import_metadata(
 
 
 def hours_to_import(entity: Entity, overwrite: bool = False) -> dict[datetime, Stat]:
-    """The cloud's hours to import: missing ones; those that differ if `overwrite`."""
+    """The cloud's hours to import: missing ones; those that differ if `overwrite`.
+
+    Not those that differ of a sum on hold (see `overwrite_hold`).
+    """
     hours = dict(entity.missing_hours)
-    if overwrite:
+    if overwrite and entity.hold is None:
         hours |= {hour: ours for hour, ours, _ in entity.differences}
     return hours
+
+
+def held_hours(entity: Entity) -> list[datetime]:
+    """Hours that differ in which Home Assistant held one value.
+
+    As in hours it wasn't running: when it starts again, it fills them with
+    its last value. Of a sum (rain): the same total as its hour before.
+    """
+    if entity.key in SUM_KEYS:
+        return [
+            hour
+            for hour, _, theirs in entity.differences
+            if (before := entity.ha_totals.get(hour - HOUR))
+            and before[0] == theirs.mean
+        ]
+    return [hour for hour, _, theirs in entity.differences if theirs.min == theirs.max]
 
 
 def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, int]:
@@ -1706,7 +1883,10 @@ def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, in
     ]
     return (
         sum(entity.missing for entity in entities),
-        sum(entity.differs for entity in entities) if overwrite else 0,
+        sum(
+            len(hours_to_import(entity, overwrite)) - entity.missing
+            for entity in entities
+        ),
         len(entities),
     )
 
@@ -1724,7 +1904,36 @@ def sum_rows(
     that differ count only where no others are: all of them if they stay,
     else the last (Home Assistant's later hours continue from it).
     """
-    hours = hours_to_import(entity, overwrite)
+    return _sum_rows(entity, hours_to_import(entity, overwrite))
+
+
+def overwrite_hold(entity: Entity) -> Hold | None:
+    """Of a sum (rain): the first of Home Assistant's own hours that overwriting
+    the hours that differ would give rain below 0, more than rounding (one
+    flip counts, unlike for "same").
+
+    E.g. its hours filled with its last total after a time it wasn't running,
+    some not compared yet: the overwritten ones before them continue from the
+    cloud's higher totals.
+    """
+    hours = entity.missing_hours | {hour: ours for hour, ours, _ in entity.differences}
+    rows = _sum_rows(entity, hours)
+    kept = entity.ha_totals | entity.ha_recent  # where not imported
+    before = None  # the last imported hour (Home Assistant's sums never fall)
+    for hour in sorted(rows.keys() | kept.keys()):
+        if hour in rows:
+            before = rows[hour]
+        elif before is not None:
+            total, running = kept[hour]
+            if (rain := running - before[1]) < -VALUE_TOLERANCE:
+                return Hold(hour, rain, total, before[0])
+    return None
+
+
+def _sum_rows(
+    entity: Entity, hours: dict[datetime, Stat]
+) -> dict[datetime, tuple[float, float]]:
+    """`sum_rows` of given hours: missing ones, maybe those that differ."""
     differing = {hour for hour, _, _ in entity.differences}
     anchors = sorted(
         (hour, totals)
@@ -1733,7 +1942,7 @@ def sum_rows(
     )
     if not anchors:
         anchors = sorted(entity.ha_totals.items())
-        if overwrite:
+        if not differing.isdisjoint(hours):  # overwritten
             anchors = anchors[-1:]
     anchor_hours = [hour for hour, _ in anchors]
     rows = {}
@@ -1841,6 +2050,7 @@ async def async_import(
 
 UNREADABLE_TEXTS = 5  # the most frequent texts of cells that can't be read
 UNCHECKED_ROWS = 3  # the newest rows of a page without the API's last reading
+HELD_PERIODS = 10  # the newest periods with hours Home Assistant held one value
 
 
 def _offset_text(offset: timedelta) -> str:
@@ -1884,11 +2094,65 @@ def _import_text(missing: int, differing: int, entities: int) -> str:
     return f"{text} of {_count(entities, 'entity', 'entities')}"
 
 
-def format_report(report: Report, overwrite: bool = False) -> str:
-    """The report as text; what's to import depends on `overwrite`."""
+def _held_periods(entities: list[Entity]) -> list[tuple[datetime, datetime, int, int]]:
+    """Periods of held hours (see `held_hours`): first, end, entities, and
+    their held hours together."""
+    by_hour: dict[datetime, set[str]] = {}
+    for entity in entities:
+        for hour in held_hours(entity):
+            by_hour.setdefault(hour, set()).add(entity.entity_id)
+    periods: list[tuple[datetime, datetime, set[str], int]] = []
+    for hour in sorted(by_hour):
+        ids = by_hour[hour]
+        if periods and periods[-1][1] == hour:
+            first, _, before, count = periods[-1]
+            periods[-1] = (first, hour + HOUR, before | ids, count + len(ids))
+        else:
+            periods.append((hour, hour + HOUR, ids, len(ids)))
+    return [(first, end, len(ids), count) for first, end, ids, count in periods]
+
+
+def _hold_text(report: Report, entity: Entity) -> str:
+    """Why an entity's hours that differ aren't overwritten."""
+    hold = entity.hold
+    assert hold is not None
+    assert entity.covered is not None
+    text = (
+        f"{entity.entity_id}: {hold.hour.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
+        f" would get {hold.rain:g} {entity.unit}: Home Assistant's total there is"
+        f" {hold.total:g}, the cloud's before {hold.before:g}."
+    )
+    if hold.hour >= report.until:
+        ready = hold.hour + HOUR * (RECENT_HOURS + 1)
+        text += (
+            " That hour is compared from"
+            f" {ready.astimezone(report.time_zone):%Y-%m-%d %H:%M}: run again then."
+        )
+    elif hold.hour >= entity.covered:
+        text += " That hour is after the months read (--to)."
+    return text
+
+
+def format_report(
+    report: Report, overwrite: bool = False, command: str | None = None
+) -> str:
+    """The report as text; what's to import depends on `overwrite`.
+
+    `command`: the one to read on with, after a refusal.
+    """
     lines = ["Mobile Alerts statistics from the cloud: report", ""]
     time_text = "measured" if report.time_field == "ts" else "received by the cloud"
-    lines.append(f"Website: {report.requests} requests.")
+    lines.append(
+        f"Website: {_count(report.requests, 'request')}"
+        f" in {_duration(report.web_seconds)}."
+    )
+    if report.refusal:
+        lines.append(
+            f"It refused the last one: {report.refusal}. Compared is what was"
+            " read before."
+        )
+        if command:
+            lines += ["To read on later, for what wasn't read:", f"  {command}"]
     if report.offset is not None:
         lines.append(
             f"Page times are {_offset_text(report.offset)}, the time {time_text}."
@@ -1996,6 +2260,28 @@ def format_report(report: Report, overwrite: bool = False) -> str:
                 + ", ".join(converted)
                 + "."
             )
+        if periods := _held_periods(report.entities):
+            lines += [
+                "",
+                (
+                    "Hours that differ where Home Assistant held one value (e.g."
+                    " hours it wasn't running: it fills them with its last value"
+                    " when it starts again):"
+                ),
+            ]
+            if len(periods) > HELD_PERIODS:
+                earlier = _count(len(periods) - HELD_PERIODS, "earlier period")
+                lines.append(f"  ({earlier} not listed)")
+            for first, end, entities, hours in periods[-HELD_PERIODS:]:
+                lines.append(
+                    f"  {first.astimezone(report.time_zone):%Y-%m-%d %H:%M} to"
+                    f" {end.astimezone(report.time_zone):%Y-%m-%d %H:%M}:"
+                    f" {_count(hours, 'hour')} of"
+                    f" {_count(entities, 'entity', 'entities')}"
+                )
+            held = sum(period[3] for period in periods)
+            differing = sum(entity.differs for entity in report.entities)
+            lines.append(f"  {held} of the {differing} hours that differ.")
     elif not report.skipped:
         lines += ["", "No Mobile Alerts entities with statistics found."]
     if report.skipped:
@@ -2008,6 +2294,15 @@ def format_report(report: Report, overwrite: bool = False) -> str:
         ]
     for device, measurement in report.unchecked:
         lines += _unchecked_text(device, measurement)
+    if holds := [entity for entity in report.entities if entity.hold]:
+        lines += [
+            "",
+            (
+                "--overwrite leaves the hours that differ of these entities as"
+                " they are, as a later hour's rain would go below 0:"
+            ),
+        ]
+        lines += [f"  {_hold_text(report, entity)}" for entity in holds]
     missing, differing, entities = import_counts(report, overwrite)
     if missing or differing:
         text = f"To import: {_import_text(missing, differing, entities)}."
@@ -2029,9 +2324,12 @@ def _month(text: str) -> date:
         raise argparse.ArgumentTypeError(f"not a month like 2026-11: {text}") from None
 
 
+_UNIT_NAMES = {"C": "°C", "deg": "°"}  # on the command line: no ° to type
+
+
 def _tolerance(text: str) -> tuple[str, float]:
     unit, _, value = text.partition("=")
-    unit = {"C": "°C", "deg": "°"}.get(unit.strip(), unit.strip())  # no ° to type
+    unit = _UNIT_NAMES.get(unit.strip(), unit.strip())
     try:
         number = float(value)
     except ValueError:
@@ -2081,7 +2379,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--pause",
         type=float,
         default=PAUSE,
-        help=f"seconds between website requests (default {PAUSE:g}, at least 1)",
+        help=(
+            f"seconds from one website request to the next (default {PAUSE:g},"
+            " at least 1)"
+        ),
     )
     parser.add_argument(
         "--tolerance",
@@ -2104,6 +2405,33 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     if not 1 <= arguments.pause < math.inf:
         parser.error("--pause must be a number of seconds, at least 1")
     return arguments
+
+
+def continuation(
+    arguments: argparse.Namespace, report: Report, program: list[str]
+) -> str | None:
+    """The command to read on after a refusal, None if all was read.
+
+    The run's own options, for the devices not read to their end, from the
+    newest month one of them still needs (some may read a month again).
+    """
+    if not report.unread:
+        return None
+    words = [*program]
+    if arguments.url != DEFAULT_HA_URL:
+        words += ["--url", arguments.url]
+    if arguments.first_month:
+        words += ["--from", f"{arguments.first_month:%Y-%m}"]
+    words += ["--to", f"{max(report.unread.values()):%Y-%m}"]
+    for device_id in report.unread:
+        words += ["--device", device_id]
+    if arguments.pause != PAUSE:
+        words += ["--pause", f"{arguments.pause:g}"]
+    names = {unit: name for name, unit in _UNIT_NAMES.items()}
+    for unit, value in arguments.tolerance:
+        words += ["--tolerance", f"{names.get(unit, unit)}={value:g}"]
+    words += [flag for flag in ("--overwrite", "--yes") if vars(arguments)[flag[2:]]]
+    return shlex.join(words)
 
 
 def read_phone_id() -> str:
@@ -2170,7 +2498,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Stopped. Nothing was written.", file=sys.stderr)
         return 1
-    print(format_report(report, arguments.overwrite), flush=True)
+    command = continuation(
+        arguments, report, [os.path.basename(sys.executable), sys.argv[0]]
+    )
+    print(format_report(report, arguments.overwrite, command), flush=True)
+    if command:
+        print(f"To read on later: {command}", file=sys.stderr)
     missing, differing, entities = import_counts(report, arguments.overwrite)
     if not missing + differing:
         return 0
