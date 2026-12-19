@@ -6,6 +6,11 @@
 
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
 - **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
+- **fix**: Config entry setup now fetches initial data during setup and raises `ConfigEntryNotReady` on API errors (including `success: false` responses), so Home Assistant retries the setup instead of leaving the integration stuck (issue [#66](https://github.com/CestLaGalere/mobilealerts/issues/66)).
+- **fix**: Concurrent setups for the same `phone_id` now share a single coordinator, and config flow seeding merges the fetched device data instead of dropping other cached devices (issue [#62](https://github.com/CestLaGalere/mobilealerts/issues/62)).
+- **fix**: Reloading or unloading one config entry keeps the shared coordinator alive for the remaining entries; the coordinator is only shut down when its last entry is unloaded (issue [#61](https://github.com/CestLaGalere/mobilealerts/issues/61)).
+- **fix**: Incomplete or empty API responses and failed refreshes no longer discard existing readings. Missing devices retain their last reading and sensors expose a `data_stale` attribute until the next successful update (issue [#62](https://github.com/CestLaGalere/mobilealerts/issues/62)).
+- **fix**: Battery sensors now read `lowbattery` at root level and `measurement.lb`; missing or malformed battery values report `unknown` instead of `OK` (issue [#60](https://github.com/CestLaGalere/mobilealerts/issues/60)).
 
 ## v2.3.2 (Aug 02 2026)
 

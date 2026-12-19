@@ -11,11 +11,12 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME, CONF_TYPE
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady, PlatformNotReady
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
-from .api import MobileAlertsApi
+from .api import ApiError
 from .const import (
     CONF_DEVICES,
     CONF_MODEL_ID,
@@ -23,8 +24,12 @@ from .const import (
     DOMAIN,
     SCAN_INTERVAL_MINUTES,
 )
-from .coordinator import MobileAlertsCoordinator
 from .device import DEVICE_MODELS, get_sensor_type_override
+from .runtime import (
+    async_setup_yaml_coordinator,
+    get_coordinator_for_entry,
+    normalize_phone_id,
+)
 from .sensor_classes import (
     MobileAlertsACPowerSensor,
     MobileAlertsBatterySensor,
@@ -109,11 +114,7 @@ async def async_setup_platform(
     """Platform setup from YAML configuration."""
     _LOGGER.debug("async_setup_platform called for Mobile Alerts YAML setup")
 
-    phone_id = config.get(CONF_PHONE_ID, "")
-
-    # Treat empty phone_id same as "ui_devices" (UI-configured devices)
-    if not phone_id:
-        phone_id = "ui_devices"
+    phone_id = normalize_phone_id(config.get(CONF_PHONE_ID, ""))
 
     devices_config = config.get(CONF_DEVICES, [])
 
@@ -160,17 +161,14 @@ async def async_setup_platform(
         _LOGGER.warning("No devices configured in YAML")
         return
 
-    # Create API instance
-    api = MobileAlertsApi(phone_id)
-
-    # Register all devices with API and build device info mapping
+    # Collect device IDs and build device info mapping
+    device_ids: list[str] = []
     device_info_map = {}  # Maps device_id to device info
 
     for device in devices_config:
         device_id = device[CONF_DEVICE_ID]
-        # Only add to list, don't fetch yet - we'll fetch after coordinator is ready
-        if device_id not in api._device_ids:
-            api._device_ids.append(device_id)
+        if device_id not in device_ids:
+            device_ids.append(device_id)
             _LOGGER.debug("Device %s added to API", device_id)
 
         # Create device info for each unique device_id (only once per device)
@@ -192,28 +190,12 @@ async def async_setup_platform(
                 device_type,
             )
 
-    # Create or reuse shared coordinator per phone_id
-    if DOMAIN not in hass.data:
-        hass.data[DOMAIN] = {}
-    if "coordinators" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["coordinators"] = {}
-    if "coordinators_by_entry" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["coordinators_by_entry"] = {}
-
-    if phone_id not in hass.data[DOMAIN]["coordinators"]:
-        coordinator = MobileAlertsCoordinator(hass, api)
-        hass.data[DOMAIN]["coordinators"][phone_id] = coordinator
-        await coordinator.async_refresh()
-        _LOGGER.debug(
-            "Created new coordinator for phone_id=%s",
-            phone_id if phone_id else "(empty)",
-        )
-    else:
-        coordinator = hass.data[DOMAIN]["coordinators"][phone_id]
-        _LOGGER.debug(
-            "Reusing existing coordinator for phone_id=%s",
-            phone_id if phone_id else "(empty)",
-        )
+    try:
+        coordinator = await async_setup_yaml_coordinator(hass, phone_id, device_ids)
+    except ApiError as err:
+        raise PlatformNotReady(
+            f"Unable to fetch initial data from Mobile Alerts API: {err}"
+        ) from err
 
     sensors: list[SensorEntity | BinarySensorEntity] = []
     processed_device_ids = set()
@@ -274,16 +256,13 @@ async def async_setup_entry(
     )
 
     entry_data = config_entry.data
-    phone_id = entry_data.get(CONF_PHONE_ID, "")
-
-    # Treat empty phone_id same as "ui_devices" (UI-configured devices)
-    if not phone_id:
-        phone_id = "ui_devices"
-
-    # Check if this is a device-based entry
     device_id = entry_data.get(CONF_DEVICE_ID)
 
-    _LOGGER.debug("async_setup_entry: phone_id=%s, device_id=%s", phone_id, device_id)
+    _LOGGER.debug(
+        "async_setup_entry: phone_id=%s, device_id=%s",
+        normalize_phone_id(entry_data.get(CONF_PHONE_ID, "")),
+        device_id,
+    )
 
     if device_id:
         # Single device entry (from config_flow)
@@ -317,37 +296,10 @@ async def async_setup_entry(
             model_id,
         )
 
-        # Create or reuse shared coordinator per phone_id
-        if DOMAIN not in hass.data:
-            hass.data[DOMAIN] = {}
-        if "coordinators" not in hass.data[DOMAIN]:
-            hass.data[DOMAIN]["coordinators"] = {}
-        if "coordinators_by_entry" not in hass.data[DOMAIN]:
-            hass.data[DOMAIN]["coordinators_by_entry"] = {}
-
-        if phone_id not in hass.data[DOMAIN]["coordinators"]:
-            # Create new API instance for new coordinator
-            api = MobileAlertsApi(phone_id=phone_id)
-            await api.register_device(device_id)
-            coordinator = MobileAlertsCoordinator(hass, api)
-            hass.data[DOMAIN]["coordinators"][phone_id] = coordinator
-            hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id] = (
-                coordinator
-            )
-            await coordinator.async_config_entry_first_refresh()
-            _LOGGER.debug("Created new coordinator for phone_id=%s", phone_id)
-        else:
-            # Reuse existing coordinator and API
-            coordinator = hass.data[DOMAIN]["coordinators"][phone_id]
-            hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id] = (
-                coordinator
-            )
-            # Register device and fetch its data
-            await coordinator._api.register_device(device_id)
-            _LOGGER.debug(
-                "Reusing existing coordinator for phone_id=%s, registered device %s",
-                phone_id,
-                device_id,
+        coordinator = get_coordinator_for_entry(hass, config_entry.entry_id)
+        if coordinator is None:
+            raise ConfigEntryNotReady(
+                f"Coordinator for config entry {config_entry.entry_id} is not initialized"
             )
 
         # Get model info for this device

@@ -45,13 +45,43 @@ class MobileAlertsApi:
         self._phone_id = phone_id
         self._device_ids: list[str] = []
         self._data: list[dict[str, Any]] | None = None
+        # Device IDs that were present in the most recent successful API
+        # response. Used to distinguish fresh readings from retained/stale ones.
+        self._fresh_device_ids: set[str] = set()
+
+    def add_device(self, device_id: str) -> bool:
+        """Register a device ID without fetching its data.
+
+        Returns:
+            True if the device was newly added, False if it was already known.
+        """
+        if device_id in self._device_ids:
+            return False
+        self._device_ids.append(device_id)
+        _LOGGER.debug("Device %s registered", device_id)
+        return True
+
+    def remove_device(self, device_id: str) -> None:
+        """Remove a device and its retained data from the API client."""
+        if device_id in self._device_ids:
+            self._device_ids.remove(device_id)
+            _LOGGER.debug("Device %s unregistered", device_id)
+        if self._data is not None:
+            self._data = [
+                device_data
+                for device_data in self._data
+                if device_data.get("deviceid") != device_id
+            ]
+            if not self._data:
+                self._data = None
+        self._fresh_device_ids.discard(device_id)
 
     async def register_device(self, device_id: str) -> None:
         """Register a device and fetch its data immediately.
 
-        This is called during async_setup_entry to add a new device and fetch
-        its data right away. This ensures data is available as soon as the device
-        is registered.
+        This is kept for the config flow validation and backwards compatibility.
+        Setup of config entries uses add_device()/async_fetch_device() instead so
+        failures can be rolled back cleanly.
 
         Args:
             device_id: The device ID to register and fetch
@@ -59,12 +89,43 @@ class MobileAlertsApi:
         Raises:
             ApiError: If fetching device data fails
         """
-        if device_id not in self._device_ids:
-            self._device_ids.append(device_id)
-            _LOGGER.debug("Device %s registered", device_id)
+        added = self.add_device(device_id)
+        try:
+            await self._fetch_device(device_id)
+        except ApiError:
+            if added:
+                self.remove_device(device_id)
+            raise
 
-        # Fetch this device's data immediately
+    async def async_fetch_device(self, device_id: str) -> None:
+        """Fetch data for a single registered device.
+
+        Raises:
+            ApiError: If fetching device data fails
+        """
         await self._fetch_device(device_id)
+
+    def seed_device(self, device_data: dict[str, Any]) -> None:
+        """Merge already fetched device data into the cache.
+
+        Used by the config flow to avoid an extra API request right after
+        validation. Existing readings for other devices are preserved.
+        """
+        device_id = device_data.get("deviceid")
+        if not device_id:
+            return
+        self._merge_devices([device_data])
+        self._fresh_device_ids.add(device_id)
+
+    def is_stale(self, device_id: str) -> bool:
+        """Return True if no fresh reading was received for the device."""
+        return device_id not in self._fresh_device_ids
+
+    def export_data(self) -> dict[str, Any] | None:
+        """Return coordinator-compatible data snapshot, if data is available."""
+        if self._data:
+            return {"devices": self._data}
+        return None
 
     def get_reading(self, device_id: str) -> dict[str, Any] | None:
         """Get sensor reading for a specific device.
@@ -76,23 +137,42 @@ class MobileAlertsApi:
             Device data dictionary or None if not found
         """
         if self._data is None:
-            _LOGGER.info("No sensor data available yet")
+            _LOGGER.debug("No sensor data available yet")
             return None
 
         for sensor_data in self._data:
             if device_id == sensor_data.get("deviceid"):
                 return sensor_data
 
-        _LOGGER.error("Device %s not found in API response", device_id)
+        _LOGGER.debug("Device %s not found in API response", device_id)
         return None
+
+    def _merge_devices(self, devices: list[dict[str, Any]]) -> None:
+        """Merge device payloads into the cached data by deviceid."""
+        if not devices:
+            return
+        if self._data is None:
+            self._data = []
+        index = {
+            device_data.get("deviceid"): position
+            for position, device_data in enumerate(self._data)
+            if device_data.get("deviceid")
+        }
+        for device_data in devices:
+            device_id = device_data.get("deviceid")
+            if not device_id:
+                continue
+            if device_id in index:
+                self._data[index[device_id]] = device_data
+            else:
+                index[device_id] = len(self._data)
+                self._data.append(device_data)
 
     async def fetch_data(self, is_initial: bool = False) -> dict[str, Any] | None:
         """Fetch latest measurement data from Mobile Alerts API.
 
         For regular 10-minute updates, always uses batch mode to fetch all devices
         in a single request.
-
-        Individual device fetches happen in register_device() during setup.
 
         Args:
             is_initial: Currently unused - kept for backward compatibility
@@ -104,11 +184,7 @@ class MobileAlertsApi:
             ApiError: If API communication fails
         """
         await self._fetch_batch()
-
-        # Return the internal data that was just fetched
-        if self._data:
-            return {"devices": self._data}
-        return None
+        return self.export_data()
 
     async def _fetch_device(self, device_id: str) -> None:
         """Fetch data for a single device during setup.
@@ -140,19 +216,25 @@ class MobileAlertsApi:
         _LOGGER.debug("Fetching initial data for device %s", device_id)
         request_payload = {"deviceids": device_id}
 
-        response_data = await self._post_api_request(request_payload)
-        if response_data:
-            devices = response_data.get("devices", [])
-            if devices:
-                if not self._data:
-                    self._data = []
-                # Remove old data for this device if it exists
-                self._data = [d for d in self._data if d.get("deviceid") != device_id]
-                # Add new data
-                self._data.extend(devices)
-                _LOGGER.debug("Got initial data for device %s", device_id)
-            else:
-                _LOGGER.warning("No data returned for device %s", device_id)
+        try:
+            response_data = await self._post_api_request(request_payload)
+        except ApiError:
+            self._fresh_device_ids.discard(device_id)
+            raise
+
+        devices = response_data.get("devices", []) if response_data else []
+        matched_devices = [
+            device_data
+            for device_data in devices
+            if device_data.get("deviceid") == device_id
+        ]
+        if matched_devices:
+            self._merge_devices(matched_devices)
+            self._fresh_device_ids.add(device_id)
+            _LOGGER.debug("Got initial data for device %s", device_id)
+        else:
+            self._fresh_device_ids.discard(device_id)
+            _LOGGER.warning("No data returned for device %s", device_id)
 
     async def _fetch_batch(self) -> None:
         """Fetch all registered devices in a single batch request.
@@ -172,30 +254,47 @@ class MobileAlertsApi:
 
         request_payload = {"deviceids": ",".join(self._device_ids)}
 
-        response_data = await self._post_api_request(request_payload)
-        if response_data:
-            self._data = response_data.get("devices", [])
-            if self._data:
-                _LOGGER.debug(
-                    "Successfully fetched data for %d devices",
-                    len(self._data),
-                )
-                # Log device details for debugging
-                for device in self._data:
-                    device_id = device.get("deviceid")
-                    measurement = device.get("measurement", {})
-                    if measurement:
-                        meas_keys = list(measurement.keys())
-                        _LOGGER.debug(
-                            "Device %s: measurement_keys=%s, data=%s",
-                            device_id,
-                            meas_keys,
-                            measurement,
-                        )
-            else:
-                self._data = None
+        try:
+            response_data = await self._post_api_request(request_payload)
+        except ApiError:
+            # Keep retained data but mark everything as stale until the next
+            # successful response.
+            self._fresh_device_ids.clear()
+            raise
+
+        devices = response_data.get("devices", []) if response_data else []
+        if not isinstance(devices, list):
+            self._fresh_device_ids.clear()
+            raise ApiError("Invalid devices payload in API response")
+
+        self._merge_devices(devices)
+        self._fresh_device_ids = {
+            device_data["deviceid"]
+            for device_data in devices
+            if device_data.get("deviceid")
+        }
+
+        if devices:
+            _LOGGER.debug(
+                "Successfully fetched data for %d devices",
+                len(devices),
+            )
+            # Log device details for debugging
+            for device in devices:
+                device_id = device.get("deviceid")
+                measurement = device.get("measurement", {})
+                if measurement:
+                    meas_keys = list(measurement.keys())
+                    _LOGGER.debug(
+                        "Device %s: measurement_keys=%s, data=%s",
+                        device_id,
+                        meas_keys,
+                        measurement,
+                    )
         else:
-            self._data = None
+            _LOGGER.warning(
+                "API returned no devices; keeping previous readings as stale"
+            )
 
     async def _post_api_request(
         self, request_payload: dict[str, Any]
@@ -242,10 +341,12 @@ class MobileAlertsApi:
                             error_code = sensor_response.get("errorcode")
                             error_msg = sensor_response.get("errormessage")
                             _LOGGER.error("API error: %s - %s", error_code, error_msg)
-                            return None
+                            raise ApiError(f"API error {error_code}: {error_msg}")
 
                         return sensor_response
 
+        except ApiError:
+            raise
         except TimeoutError as err:
             _LOGGER.warning("Timeout connecting to Mobile Alerts API")
             raise ApiError("Connection timeout") from err
@@ -334,6 +435,8 @@ class MobileAlertsApi:
 
                         return devices
 
+        except ApiError:
+            raise
         except TimeoutError as err:
             _LOGGER.warning("Timeout during device discovery")
             raise ApiError("Connection timeout") from err
