@@ -1,7 +1,12 @@
 {
     "name": "Mobile Alerts Dev",
-    "image": "mcr.microsoft.com/devcontainers/python:3.14",
-    "postCreateCommand": "bash scripts/setup.sh",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "postCreateCommand": "sudo chown vscode:vscode /home/vscode/.local /home/vscode/.local/share /home/vscode/.local/share/opencode && bash scripts/setup.sh",
+    "mounts": [
+        "source=mobilealerts-opencode-data,target=/home/vscode/.local/share/opencode,type=volume"
+    ],
     // Port 5683 udp is used by Shelly integration, port 47524 is used by Aseko units
     "appPort": [
         "8124:80",

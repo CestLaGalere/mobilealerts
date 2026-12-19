@@ -1,6 +1,6 @@
 colorlog==6.10.1
-homeassistant==2026.7.4
-pip>=26.0.0
+homeassistant==2026.12.2
+pip>=26.3.1
 ruff==0.16.1
 
 # DNS resolution dependencies (compatibility fix)

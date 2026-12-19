@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.mobile_alerts.api import ApiError, MobileAlertsApi
 from custom_components.mobile_alerts.const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
@@ -19,16 +19,8 @@ from custom_components.mobile_alerts.runtime import (
     store_pending_seed,
 )
 
-pytest_plugins = "pytest_homeassistant_custom_component"
-
 DEVICE_A = "A1B2C3D4E5F6"
 DEVICE_B = "B2C3D4E5F6A7"
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable custom integrations in tests."""
-    yield
 
 
 class FakeApiBackend:

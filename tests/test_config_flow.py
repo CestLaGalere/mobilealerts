@@ -7,14 +7,6 @@ from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 
 from custom_components.mobile_alerts.config_flow import MobileAlertsConfigFlow
 
-pytest_plugins = "pytest_homeassistant_custom_component"
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable custom integrations defined in the test dir."""
-    yield
-
 
 @pytest.mark.asyncio
 async def test_config_flow_user_step_invalid_device_id(hass):
