@@ -10,24 +10,24 @@ integrates home assistant to the mobilealerts sensor reading service
 
 see [Version History](CHANGELOG.md)
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
-You need to have Home Assistant Community Store (HACS) installed. If you don't have installed HACS yet, read their [documentation](https://www.hacs.xyz/docs/use/).
 
 ### Via quick link button
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CestLaGalere&repository=mobilealerts&category=integration)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CestLaGalere&repository=mobilealerts&category=integration)
 
-### Manually via HACS
-To install this integration you will need to add this as a custom repository in HACS.
-Open HACS page, then click integrations
-Click the three dots top right, select Custom repositories
+### Manually via Marketplace
+1. Open **Settings → Marketplace** in Home Assistant 2026.11 or newer.
+2. Search for **Mobile Alerts** and install the integration.
+3. Until this repository is listed in the Marketplace catalog, add it as a custom repository:
+   - URL: <https://github.com/cestlagalere/mobilealerts>
+   - Category: **Integration**
 
-1. URL enter <https://github.com/cestlagalere/mobilealerts>
-2. Category select Integration
-3. click Add
-
-Once installed you will then be able to install this integration from the HACS integrations page.
+### Via HACS (Home Assistant 2026.10 and older)
+For older Home Assistant versions, add this repository as a custom repository in HACS with category **Integration** and install it from there.
 
 Restart your Home Assistant to complete the installation.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 

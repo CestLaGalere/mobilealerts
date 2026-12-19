@@ -6,6 +6,9 @@
 
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
 - **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
+- **feat**: Ship the integration brand images (`icon.png`, `icon@2x.png`, `logo.png`) in `custom_components/mobile_alerts/brand/` so Home Assistant and the Marketplace display the Mobile Alerts icon and logo (issue [#48](https://github.com/CestLaGalere/mobilealerts/issues/48)).
+- **chore**: Add manifest metadata for the Marketplace: categories `sensors` and `weather_alerts`, and connectivity `cloud`.
+- **chore**: Prepare Marketplace publication: run HACS validation without ignored checks (plus nightly and manual runs), remove the obsolete `render_readme` key from `hacs.json`, and update the README installation instructions to the Marketplace (issue [#48](https://github.com/CestLaGalere/mobilealerts/issues/48)).
 
 ## v2.3.2 (Aug 02 2026)
 
