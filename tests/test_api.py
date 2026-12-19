@@ -298,3 +298,178 @@ async def test_fetch_batch_http_400_surfaces_as_api_error(fake_device_ids):
     ):
         cls.return_value = session
         await api._fetch_batch()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for issue #62: retain readings on incomplete responses
+# ---------------------------------------------------------------------------
+
+
+def _device_payload(device_id: str, temperature: float) -> dict:
+    return {
+        "deviceid": device_id,
+        "measurement": {"t1": temperature, "ts": 1761498838},
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_batch_merges_incomplete_response(fake_device_ids):
+    """Missing devices keep their last reading and are marked stale (#62)."""
+    device_1, device_2, device_3 = fake_device_ids[:3]
+    api = MobileAlertsApi(phone_id="123456789")
+    for device_id in (device_1, device_2, device_3):
+        api.add_device(device_id)
+
+    first_response = {
+        "success": True,
+        "devices": [
+            _device_payload(device_1, 1.0),
+            _device_payload(device_2, 2.0),
+            _device_payload(device_3, 3.0),
+        ],
+    }
+    with patch.object(api, "_post_api_request", AsyncMock(return_value=first_response)):
+        await api._fetch_batch()
+
+    assert not api.is_stale(device_1)
+    assert not api.is_stale(device_2)
+    assert not api.is_stale(device_3)
+    assert api.get_reading(device_2)["measurement"]["t1"] == 2.0
+
+    # Device 2 is temporarily missing from the next response.
+    second_response = {
+        "success": True,
+        "devices": [
+            _device_payload(device_1, 10.0),
+            _device_payload(device_3, 30.0),
+        ],
+    }
+    with patch.object(
+        api, "_post_api_request", AsyncMock(return_value=second_response)
+    ):
+        await api._fetch_batch()
+
+    assert api.get_reading(device_1)["measurement"]["t1"] == 10.0
+    assert api.get_reading(device_3)["measurement"]["t1"] == 30.0
+    assert api.get_reading(device_2)["measurement"]["t1"] == 2.0
+    assert api.is_stale(device_2) is True
+    assert api.is_stale(device_1) is False
+    assert api.is_stale(device_3) is False
+
+
+@pytest.mark.asyncio
+async def test_fetch_batch_empty_response_retains_data(fake_device_ids):
+    """An empty successful response does not discard retained readings."""
+    device_1 = fake_device_ids[0]
+    api = MobileAlertsApi(phone_id="123456789")
+    api.add_device(device_1)
+
+    with patch.object(
+        api,
+        "_post_api_request",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "devices": [_device_payload(device_1, 5.5)],
+            }
+        ),
+    ):
+        await api._fetch_batch()
+
+    with patch.object(
+        api,
+        "_post_api_request",
+        AsyncMock(return_value={"success": True, "devices": []}),
+    ):
+        await api._fetch_batch()
+
+    assert api.get_reading(device_1)["measurement"]["t1"] == 5.5
+    assert api.is_stale(device_1) is True
+
+
+@pytest.mark.asyncio
+async def test_fetch_batch_error_retains_data_and_marks_stale(fake_device_ids):
+    """A failed request keeps data internally and clears freshness."""
+    device_1 = fake_device_ids[0]
+    api = MobileAlertsApi(phone_id="123456789")
+    api.add_device(device_1)
+
+    with patch.object(
+        api,
+        "_post_api_request",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "devices": [_device_payload(device_1, 7.0)],
+            }
+        ),
+    ):
+        await api._fetch_batch()
+
+    with (
+        patch.object(
+            api,
+            "_post_api_request",
+            AsyncMock(side_effect=ApiError("Connection error")),
+        ),
+        pytest.raises(ApiError),
+    ):
+        await api._fetch_batch()
+
+    assert api.get_reading(device_1)["measurement"]["t1"] == 7.0
+    assert api.is_stale(device_1) is True
+
+
+@pytest.mark.asyncio
+async def test_post_api_request_success_false_raises_api_error(fake_device_ids):
+    """success=false must not be treated as an empty successful response."""
+    api = MobileAlertsApi(phone_id="123456789")
+    response = _make_response(
+        200,
+        {
+            "success": False,
+            "errorcode": "E001",
+            "errormessage": "temporary failure",
+        },
+    )
+    session = _make_session(response)
+
+    with (
+        patch("custom_components.mobile_alerts.api.aiohttp.ClientSession") as cls,
+        pytest.raises(ApiError, match="E001"),
+    ):
+        cls.return_value = session
+        await api._post_api_request({"deviceids": fake_device_ids[0]})
+
+
+@pytest.mark.asyncio
+async def test_remove_device_cleans_data(fake_device_ids):
+    """Removing a device drops its IDs, data and freshness state."""
+    device_1, device_2 = fake_device_ids[:2]
+    api = MobileAlertsApi(phone_id="123456789")
+    api.add_device(device_1)
+    api.add_device(device_2)
+    api.seed_device(_device_payload(device_1, 1.0))
+    api.seed_device(_device_payload(device_2, 2.0))
+
+    api.remove_device(device_1)
+
+    assert api._device_ids == [device_2]
+    assert api.get_reading(device_1) is None
+    assert api.get_reading(device_2)["measurement"]["t1"] == 2.0
+
+
+@pytest.mark.asyncio
+async def test_seed_device_preserves_other_devices(fake_device_ids):
+    """Seeding one device must merge instead of replacing cached data."""
+    device_1, device_2 = fake_device_ids[:2]
+    api = MobileAlertsApi(phone_id="123456789")
+    api.add_device(device_1)
+    api.add_device(device_2)
+    api.seed_device(_device_payload(device_1, 1.0))
+    api.seed_device(_device_payload(device_2, 2.0))
+    api.seed_device(_device_payload(device_1, 11.0))
+
+    assert api.get_reading(device_1)["measurement"]["t1"] == 11.0
+    assert api.get_reading(device_2)["measurement"]["t1"] == 2.0
+    assert len(api._data) == 2

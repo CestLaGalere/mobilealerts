@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -46,6 +46,35 @@ except ImportError:
     )
 
 _LOGGER: Final = logging.getLogger(__name__)
+
+
+def _build_state_attributes(
+    coordinator: MobileAlertsCoordinator,
+    device_id: str,
+    data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build entity attributes and mark retained readings as stale."""
+    attributes = dict(data) if data is not None else {}
+    if data is not None:
+        is_stale = getattr(coordinator, "is_stale", None)
+        if callable(is_stale):
+            attributes["data_stale"] = bool(is_stale(device_id))
+    return attributes
+
+
+def _parse_low_battery(value: Any) -> bool | None:
+    """Parse a battery flag; return None when the value is missing/malformed."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "low"}:
+            return True
+        if normalized in {"false", "0", "no", "ok"}:
+            return False
+    return None
 
 
 class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
@@ -182,7 +211,9 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
         MobileAlertsLastSeenSensor, MobileAlertsWindDirectionDegreesSensor).
         """
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_native_value = None
         self._attr_available = False
         if data is None:
@@ -498,7 +529,9 @@ class MobileAlertsWindDirectionDegreesSensor(MobileAlertsSensor):
     def extract_reading(self) -> None:
         """Extract wind direction data from coordinator (uses 'wd' key, not 'wd_degrees')."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_native_value = None
         self._attr_available = False
         if data is None:
@@ -699,52 +732,49 @@ class MobileAlertsBatterySensor(MobileAlertsSensor):
     def extract_reading(self) -> None:
         """Extract battery status from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_native_value = None
         self._attr_available = False
+        self._attr_icon = "mdi:battery"
 
         if data is None:
             return
         if "measurement" not in data:
             return
 
-        measurement_data = data["measurement"]
+        measurement_data = data.get("measurement")
+        if not isinstance(measurement_data, dict):
+            measurement_data = {}
 
-        # Check for lowbattery field in the API response
+        # The API exposes lowbattery at device level and "lb" inside the
+        # measurement payload. Keep measurement.lowbattery as legacy fallback.
+        candidates: list[Any] = []
+        if "lowbattery" in data:
+            candidates.append(data["lowbattery"])
+        if "lb" in measurement_data:
+            candidates.append(measurement_data["lb"])
         if "lowbattery" in measurement_data:
-            try:
-                low_battery = measurement_data["lowbattery"]
+            candidates.append(measurement_data["lowbattery"])
 
-                # Convert boolean or string to battery status
-                if isinstance(low_battery, bool):
-                    self._attr_native_value = "Low" if low_battery else "OK"
-                elif isinstance(low_battery, str):
-                    # Handle string values like "true"/"false"
-                    if low_battery.lower() in ["true", "1", "yes"]:
-                        self._attr_native_value = "Low"
-                    else:
-                        self._attr_native_value = "OK"
-                else:
-                    # Fallback for other types
-                    self._attr_native_value = "Low" if low_battery else "OK"
+        low_battery: bool | None = None
+        for candidate in candidates:
+            low_battery = _parse_low_battery(candidate)
+            if low_battery is not None:
+                break
 
-                # Set dynamic icon based on battery status
-                if self._attr_native_value == "Low":
-                    self._attr_icon = "mdi:battery-low"
-                else:
-                    self._attr_icon = "mdi:battery"
-
-                self._attr_available = True
-
-            except (ValueError, TypeError):
-                self._attr_native_value = "Unknown"
-                self._attr_icon = "mdi:battery-unknown"
-                self._attr_available = True
+        self._attr_available = True
+        if low_battery is None:
+            # Missing or malformed battery information must not be reported as OK.
+            self._attr_native_value = None
+            self._attr_icon = "mdi:battery-unknown"
+        elif low_battery:
+            self._attr_native_value = "Low"
+            self._attr_icon = "mdi:battery-low"
         else:
-            # If no lowbattery field found, assume OK
             self._attr_native_value = "OK"
             self._attr_icon = "mdi:battery"
-            self._attr_available = True
 
         _LOGGER.debug(
             "MobileAlertsBatterySensor::extract_reading %s %s:%s",
@@ -783,7 +813,9 @@ class MobileAlertsLastSeenSensor(MobileAlertsSensor):
     def extract_reading(self) -> None:
         """Extract last seen timestamp from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_native_value = None
         self._attr_available = False
 
@@ -896,7 +928,9 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
     def extract_reading(self) -> None:
         """Extract reading from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_available = False
         if data is None:
             return
@@ -1006,7 +1040,9 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
     def extract_reading(self) -> None:
         """Extract AC power state from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_available = False
         self._attr_is_on = False
         if data is None:
@@ -1101,7 +1137,9 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
     def extract_reading(self) -> None:
         """Extract contact state from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        self._attr_extra_state_attributes = _build_state_attributes(
+            self.coordinator, self._device_id, data
+        )
         self._attr_available = False
         if data is None:
             return

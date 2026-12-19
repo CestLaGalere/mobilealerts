@@ -30,6 +30,11 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
     def __init__(self, hass: HomeAssistant, api: MobileAlertsApi) -> None:
         """Initialize the coordinator.
 
+        The coordinator is shared between config entries and therefore must not
+        be bound to a single config entry. Passing ``config_entry=None``
+        explicitly prevents Home Assistant from binding the coordinator to the
+        currently setting-up config entry and shutting it down on unload.
+
         Args:
             hass: Home Assistant instance
             api: Mobile Alerts API instance
@@ -39,9 +44,15 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
             _LOGGER,
             name="MobileAlertsCoordinator",
             update_interval=SCAN_INTERVAL,
+            config_entry=None,
         )
         self._api = api
         self._is_initial_update = True
+
+    @property
+    def api(self) -> MobileAlertsApi:
+        """Return the API client used by this coordinator."""
+        return self._api
 
     async def _async_update_data(self) -> dict[str, Any] | None:
         """Fetch data from API endpoint.
@@ -84,3 +95,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
             dict or None: Measurement data for the sensor, or None if not available
         """
         return self._api.get_reading(sensor_id)
+
+    def is_stale(self, sensor_id: str) -> bool:
+        """Return True if the reading was retained from an earlier response."""
+        return self._api.is_stale(sensor_id)
