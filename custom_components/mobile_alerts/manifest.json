@@ -1,10 +1,17 @@
 {
   "domain": "mobile_alerts",
   "name": "mobile alerts",
+  "categories": [
+    "sensors",
+    "weather_alerts"
+  ],
   "codeowners": [
     "@cestlagalere"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
   "dependencies": [
     "http"
   ],
