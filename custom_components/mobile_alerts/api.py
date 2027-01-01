@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from asyncio import timeout
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import aiohttp
@@ -48,6 +49,10 @@ class MobileAlertsApi:
         # Device IDs that were present in the most recent successful API
         # response. Used to distinguish fresh readings from retained/stale ones.
         self._fresh_device_ids: set[str] = set()
+        # Timestamp of the last successful API response. Exposed as a
+        # diagnostic sensor so users can tell an API/network failure apart from
+        # a device that simply has not reported new data.
+        self.last_successful_request: datetime | None = None
 
     def add_device(self, device_id: str) -> bool:
         """Register a device ID without fetching its data.
@@ -116,6 +121,8 @@ class MobileAlertsApi:
             return
         self._merge_devices([device_data])
         self._fresh_device_ids.add(device_id)
+        # Seed data was just fetched from the API by the config flow.
+        self.last_successful_request = datetime.now(UTC)
 
     def is_stale(self, device_id: str) -> bool:
         """Return True if no fresh reading was received for the device."""
@@ -343,6 +350,7 @@ class MobileAlertsApi:
                             _LOGGER.error("API error: %s - %s", error_code, error_msg)
                             raise ApiError(f"API error {error_code}: {error_msg}")
 
+                        self.last_successful_request = datetime.now(UTC)
                         return sensor_response
 
         except ApiError:

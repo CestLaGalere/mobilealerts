@@ -99,6 +99,9 @@
       "last_seen": {
         "name": "Zuletzt gesehen"
       },
+      "last_api_update": {
+        "name": "Zuletzt erfolgreiche API-Abfrage"
+      },
       "kp1_type": {
         "name": "Taste 1 Typ"
       },

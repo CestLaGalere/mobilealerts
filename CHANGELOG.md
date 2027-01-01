@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **feat**: Add a diagnostic **Last successful API update** timestamp sensor (`*_last_api_update`) per device. It records when the integration last received a successful response from the Mobile Alerts API (scheduled polls and setup requests, including config flow seed data) and keeps the last successful time when requests fail.
+
 ## v2.4.0-beta.1 (Jan 01 2027)
 
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.

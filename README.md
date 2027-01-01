@@ -180,6 +180,17 @@ Unfortunately we can't migration the ymal configuration entries automatically. B
 5. Restart Home Assistant and you can see the migrated devices
 6. Remove the Mobile Alerts entries from configuration.yaml
 
+## Diagnostic Sensors
+
+Besides the measurement sensors, every configured device gets a diagnostic **Last successful API update** sensor (`*_last_api_update`). It shows when the integration last received a successful response from the Mobile Alerts API, whether from a scheduled poll or a setup request. Failed API requests do not change the timestamp.
+
+This makes it easy to tell two failure modes apart:
+
+- **API update timestamp is old**: the integration cannot reach the Mobile Alerts API (network, DNS or API outage), or the coordinator is not polling.
+- **API update timestamp is fresh, but Last seen is old**: the integration works, but the device has not reported new data (empty battery, out of range, or not in use).
+
+The sensor keeps its last successful timestamp while refreshes are failing, so the information stays visible instead of becoming `unavailable`.
+
 ## Development
 
 Based on the DataUpdateCoordinator and CoordinatorEntity classes

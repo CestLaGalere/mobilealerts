@@ -10,6 +10,7 @@ from homeassistant.const import (
     CONF_NAME,
     CONF_TYPE,
     PERCENTAGE,
+    EntityCategory,
     UnitOfPressure,
 )
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -21,6 +22,7 @@ from custom_components.mobile_alerts.sensor import (
     MEASUREMENT_TYPE_MAP,
     MobileAlertsBatterySensor,
     MobileAlertsHumiditySensor,
+    MobileAlertsLastApiUpdateSensor,
     MobileAlertsLastSeenSensor,
     MobileAlertsTemperatureSensor,
 )
@@ -134,6 +136,51 @@ async def test_last_seen_sensor_initialization(
     assert sensor._type == "last_seen"
     assert sensor._device_class == SensorDeviceClass.TIMESTAMP
     assert sensor._attr_unique_id == "A1B2C3D4E5F6_last_seen"
+
+
+@pytest.mark.asyncio
+async def test_last_api_update_sensor_initialization(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """Test last successful API update diagnostic sensor initialization."""
+    timestamp = datetime(2027, 1, 1, 18, 30, tzinfo=timezone.utc)
+    mock_coordinator.api.last_successful_request = timestamp
+
+    sensor = MobileAlertsLastApiUpdateSensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+
+    assert sensor._attr_unique_id == "A1B2C3D4E5F6_last_api_update"
+    assert sensor._attr_translation_key == "last_api_update"
+    assert sensor._attr_has_entity_name is True
+    assert sensor._attr_device_class == SensorDeviceClass.TIMESTAMP
+    assert sensor._attr_entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor._attr_device_info == sample_device_info
+    assert sensor.native_value == timestamp
+    assert sensor.available is True
+
+
+@pytest.mark.asyncio
+async def test_last_api_update_sensor_stays_available_on_failure(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """The diagnostic timestamp stays visible while coordinator refreshes fail."""
+    timestamp = datetime(2027, 1, 1, 18, 30, tzinfo=timezone.utc)
+    mock_coordinator.api.last_successful_request = timestamp
+    mock_coordinator.last_update_success = False
+
+    sensor = MobileAlertsLastApiUpdateSensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+
+    assert sensor.available is True
+    assert sensor.native_value == timestamp
+
+    mock_coordinator.api.last_successful_request = None
+    sensor.extract_reading()
+
+    assert sensor.available is True
+    assert sensor.native_value is None
 
 
 @pytest.mark.asyncio
