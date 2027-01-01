@@ -11,6 +11,9 @@
 - **fix**: Reloading or unloading one config entry keeps the shared coordinator alive for the remaining entries; the coordinator is only shut down when its last entry is unloaded (issue [#61](https://github.com/CestLaGalere/mobilealerts/issues/61)).
 - **fix**: Incomplete or empty API responses and failed refreshes no longer discard existing readings. Missing devices retain their last reading and sensors expose a `data_stale` attribute until the next successful update (issue [#62](https://github.com/CestLaGalere/mobilealerts/issues/62)).
 - **fix**: Battery sensors now read `lowbattery` at root level and `measurement.lb`; missing or malformed battery values report `unknown` instead of `OK` (issue [#60](https://github.com/CestLaGalere/mobilealerts/issues/60)).
+- **feat**: Ship the integration brand images (`icon.png`, `icon@2x.png`, `logo.png`) in `custom_components/mobile_alerts/brand/` so Home Assistant and the Marketplace display the Mobile Alerts icon and logo (issue [#48](https://github.com/CestLaGalere/mobilealerts/issues/48)).
+- **chore**: Add manifest metadata for the Marketplace: categories `sensors` and `weather_alerts`, and connectivity `cloud`.
+- **chore**: Prepare Marketplace publication: run HACS validation without ignored checks (plus nightly and manual runs), remove the obsolete `render_readme` key from `hacs.json`, and update the README installation instructions to the Marketplace (issue [#48](https://github.com/CestLaGalere/mobilealerts/issues/48)).
 
 ## v2.3.2 (Aug 02 2026)
 
