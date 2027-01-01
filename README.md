@@ -110,6 +110,32 @@ see [https://mobile-alerts.eu/info/public_server_api_documentation.pdf](https://
 | water   | water presence sensor (t2 of MA10350)                                                                                                                                        |
 | ac_power   | AC power sensor (t2 of MA10870)                                                                                                                                           |
 
+## Timestamps and Data Freshness
+
+Besides the measurement sensors, every configured device gets a battery sensor and a **Last seen** sensor (`*_last_seen`).
+
+### `last_seen`: when the server last saw the device
+
+The **Last seen** sensor shows when the Mobile Alerts server last received data from the device. It changes only when the device sends a new measurement; it does not change on every poll of the integration. If a device stops reporting (empty battery, out of range, or not in use), the timestamp stays at the last time it was seen.
+
+The Mobile Alerts API provides these timestamps:
+
+| API field | Meaning |
+|---|---|
+| `measurement.ts` | Time of the measurement |
+| `measurement.c` | Time the measurement was received by the Mobile Alerts server |
+| `lastseen` (device level) | Time the sensor was last seen by the server |
+
+The API does not expose a separate timestamp for the radio link between the sensor and the gateway. In practice `lastseen` and `measurement.c` carry the same time. The integration uses `measurement.c` and falls back to `measurement.ts` for devices that do not provide `c` (e.g. MA10870).
+
+### Polling and Home Assistant state timestamps
+
+The integration polls the API every 10 minutes. A successful API request does not mean the device has reported new data — it only means the integration could reach the API. Home Assistant sets `last_reported` on every received update, but only raises `last_updated` when the state or its attributes actually change. A measurement sensor whose value and attributes stayed the same after a poll therefore keeps its old `last_updated` timestamp even though the integration did refresh it.
+
+### `data_stale` attribute
+
+In v2.4.0-beta.1 and later, sensors keep their last reading when a device is missing from an API response or a refresh fails. In that case they expose `data_stale: true` until the next successful update that includes the device. `data_stale` does not mean the measurement itself is old — check the **Last seen** sensor for the age of the device's last report.
+
 ## Measuring Rainfall Per Period (Hourly, Daily, Monthly, Yearly)
 
 The rain sensors (`r` and `rf`) report **total cumulative values** that never reset. To track rainfall for specific periods (hourly, daily, monthly, yearly), use Home Assistant's built-in **Utility Meter** integration.
