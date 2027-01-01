@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## v2.4.0-beta.1 (Jan 01 2027)
+
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
 - **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
 - **fix**: Config entry setup now fetches initial data during setup and raises `ConfigEntryNotReady` on API errors (including `success: false` responses), so Home Assistant retries the setup instead of leaving the integration stuck (issue [#66](https://github.com/CestLaGalere/mobilealerts/issues/66)).
