@@ -99,6 +99,9 @@
       "last_seen": {
         "name": "Visto por último"
       },
+      "last_api_update": {
+        "name": "Última atualização bem-sucedida da API"
+      },
       "kp1_type": {
         "name": "Tipo de toque 1"
       },

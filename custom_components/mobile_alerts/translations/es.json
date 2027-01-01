@@ -99,6 +99,9 @@
       "last_seen": {
         "name": "Último visto"
       },
+      "last_api_update": {
+        "name": "Última actualización correcta de la API"
+      },
       "kp1_type": {
         "name": "Tipo de pulsación 1"
       },

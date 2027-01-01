@@ -99,6 +99,9 @@
       "last_seen": {
         "name": "最后看到"
       },
+      "last_api_update": {
+        "name": "上次成功更新 API"
+      },
       "kp1_type": {
         "name": "按键 1 类型"
       },

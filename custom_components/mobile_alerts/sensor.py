@@ -36,6 +36,7 @@ from .sensor_classes import (
     MobileAlertsCO2Sensor,
     MobileAlertsContactSensor,
     MobileAlertsHumiditySensor,
+    MobileAlertsLastApiUpdateSensor,
     MobileAlertsLastSeenSensor,
     MobileAlertsPressureSensor,
     MobileAlertsRainFlowSensor,
@@ -221,7 +222,7 @@ async def async_setup_platform(
                 )
             )
 
-        # Add Battery and Last Seen sensors only once per unique device_id
+        # Add Battery, Last Seen and diagnostic sensors only once per device_id
         if device_id not in processed_device_ids:
             sensors.append(
                 MobileAlertsBatterySensor(
@@ -230,6 +231,11 @@ async def async_setup_platform(
             )
             sensors.append(
                 MobileAlertsLastSeenSensor(
+                    coordinator, device, device_info_map[device_id]
+                )
+            )
+            sensors.append(
+                MobileAlertsLastApiUpdateSensor(
                     coordinator, device, device_info_map[device_id]
                 )
             )
@@ -406,7 +412,7 @@ async def async_setup_entry(
                 "Created wind direction degrees sensor for model %s", model_id
             )
 
-        # Add battery and last seen sensors
+        # Add battery, last seen and diagnostic sensors
         entities.append(
             MobileAlertsBatterySensor(
                 coordinator,
@@ -425,6 +431,17 @@ async def async_setup_entry(
                     CONF_DEVICE_ID: device_id,
                     CONF_NAME: device_name,
                     CONF_TYPE: "last_seen",
+                },
+                device_info,
+            )
+        )
+        entities.append(
+            MobileAlertsLastApiUpdateSensor(
+                coordinator,
+                {
+                    CONF_DEVICE_ID: device_id,
+                    CONF_NAME: device_name,
+                    CONF_TYPE: "last_api_update",
                 },
                 device_info,
             )

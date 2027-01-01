@@ -1,6 +1,7 @@
 """Tests for Mobile Alerts API."""
 
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -15,6 +16,7 @@ async def test_api_initialization():
     assert api._phone_id == "123456789"
     assert api._device_ids == []
     assert api._data is None
+    assert api.last_successful_request is None
 
 
 @pytest.mark.asyncio
@@ -440,6 +442,61 @@ async def test_post_api_request_success_false_raises_api_error(fake_device_ids):
     ):
         cls.return_value = session
         await api._post_api_request({"deviceids": fake_device_ids[0]})
+
+    assert api.last_successful_request is None
+
+
+@pytest.mark.asyncio
+async def test_post_api_request_records_last_successful_request(fake_device_ids):
+    """A successful API response stores the last successful request time."""
+    api = MobileAlertsApi(phone_id="123456789")
+    assert api.last_successful_request is None
+
+    response = _make_response(200, {"success": True, "devices": []})
+    session = _make_session(response)
+    before = datetime.now(UTC)
+
+    with patch("custom_components.mobile_alerts.api.aiohttp.ClientSession") as cls:
+        cls.return_value = session
+        await api._post_api_request({"deviceids": fake_device_ids[0]})
+
+    after = datetime.now(UTC)
+    assert isinstance(api.last_successful_request, datetime)
+    assert before <= api.last_successful_request <= after
+
+
+@pytest.mark.asyncio
+async def test_failed_post_api_request_keeps_last_successful_request(fake_device_ids):
+    """A failed API request must not overwrite the last successful time."""
+    api = MobileAlertsApi(phone_id="123456789")
+    previous = datetime(2027, 1, 1, 18, 30, tzinfo=UTC)
+    api.last_successful_request = previous
+
+    response = _make_response(400, {"success": False, "error": "bad request"})
+    session = _make_session(response)
+
+    with (
+        patch("custom_components.mobile_alerts.api.aiohttp.ClientSession") as cls,
+        pytest.raises(ApiError),
+    ):
+        cls.return_value = session
+        await api._post_api_request({"deviceids": fake_device_ids[0]})
+
+    assert api.last_successful_request == previous
+
+
+@pytest.mark.asyncio
+async def test_seed_device_records_last_successful_request(fake_device_ids):
+    """Seed data originates from a successful config flow API request."""
+    api = MobileAlertsApi(phone_id="123456789")
+    api.add_device(fake_device_ids[0])
+    before = datetime.now(UTC)
+
+    api.seed_device(_device_payload(fake_device_ids[0], 1.0))
+
+    after = datetime.now(UTC)
+    assert api.last_successful_request is not None
+    assert before <= api.last_successful_request <= after
 
 
 @pytest.mark.asyncio

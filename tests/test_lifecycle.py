@@ -328,6 +328,28 @@ async def test_setup_uses_pending_seed_without_api_call(hass: HomeAssistant):
 
 
 @pytest.mark.asyncio
+async def test_setup_creates_last_api_update_sensor(hass: HomeAssistant):
+    """Each configured device gets a diagnostic last API update sensor."""
+    entry = make_entry("entry_a", DEVICE_A, "Device A")
+    backend = FakeApiBackend({DEVICE_A: make_device_data(DEVICE_A)})
+    entry.add_to_hass(hass)
+
+    with patch.object(MobileAlertsApi, "_post_api_request", new=backend):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{DEVICE_A}_last_api_update"
+    )
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes.get("device_class") == "timestamp"
+    assert state.state == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_yaml_helper_shares_and_updates_coordinator(hass: HomeAssistant):
     """YAML helper registers devices on an existing shared coordinator."""
     backend = FakeApiBackend(

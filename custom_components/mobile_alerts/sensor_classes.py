@@ -20,6 +20,7 @@ from homeassistant.const import (
     CONF_TYPE,
     PERCENTAGE,
     STATE_UNKNOWN,
+    EntityCategory,
     UnitOfLength,
     UnitOfPressure,
     UnitOfSpeed,
@@ -826,7 +827,7 @@ class MobileAlertsLastSeenSensor(MobileAlertsSensor):
 
         measurement_data = data["measurement"]
 
-        # Prefer 'c' (time received by gateway) over 'ts' (measurement timestamp).
+        # Prefer 'c' (time received by the server) over 'ts' (measurement timestamp).
         # Some devices (e.g. MA10870) do not send 'c', so fall back to 'ts'.
         if "c" in measurement_data:
             timestamp_value = measurement_data.get("c")
@@ -873,6 +874,50 @@ class MobileAlertsLastSeenSensor(MobileAlertsSensor):
             self._attr_native_value,
             self._attr_available,
         )
+
+
+class MobileAlertsLastApiUpdateSensor(CoordinatorEntity, SensorEntity):
+    """Diagnostic sensor for the last successful Mobile Alerts API update."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
+    _attr_translation_key = "last_api_update"
+    _attr_attribution = ATTRIBUTION
+
+    def __init__(
+        self,
+        coordinator: MobileAlertsCoordinator,
+        device: dict[str, str],
+        device_info: DeviceInfo,
+    ) -> None:
+        """Initialize the last successful API update sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{device[CONF_DEVICE_ID]}_last_api_update"
+        self._attr_device_info = device_info
+        self.extract_reading()
+
+    @property
+    def available(self) -> bool:
+        """Remain available so the last successful update stays visible.
+
+        The default CoordinatorEntity availability follows the last refresh
+        result. This diagnostic sensor should keep showing the last successful
+        timestamp even while refreshes are failing.
+        """
+        return True
+
+    def extract_reading(self) -> None:
+        """Read the last successful API request timestamp from the API client."""
+        api = getattr(self.coordinator, "api", None)
+        timestamp = getattr(api, "last_successful_request", None)
+        self._attr_native_value = timestamp if isinstance(timestamp, datetime) else None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        self.extract_reading()
+        self.async_write_ha_state()
 
 
 class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
