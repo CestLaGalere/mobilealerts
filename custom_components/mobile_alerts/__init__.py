@@ -6,11 +6,16 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
+from .runtime import (
+    async_get_data,
+    async_setup_entry_coordinator,
+    async_unload_entry_coordinator,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,12 +30,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _LOGGER.debug("Mobile Alerts: async_setup called")
 
     # Initialize domain data
-    hass.data.setdefault(DOMAIN, {})
+    data = async_get_data(hass)
 
     # Store YAML config if present
     if DOMAIN in config:
         yaml_config = config[DOMAIN]
-        hass.data[DOMAIN]["yaml_config"] = yaml_config
+        data["yaml_config"] = yaml_config
         _LOGGER.info(
             "Mobile Alerts: YAML configuration found. "
             "Please use the UI to configure devices manually or wait for migration feature."
@@ -45,12 +50,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Mobile Alerts from a config entry."""
     _LOGGER.debug("Mobile Alerts: async_setup_entry called for %s", entry.entry_id)
 
-    # Initialize domain data if needed
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN].setdefault("entries", {})
+    data = async_get_data(hass)
 
-    # Store entry data
-    hass.data[DOMAIN]["entries"][entry.entry_id] = entry
+    if entry.data.get(CONF_DEVICE_ID):
+        await async_setup_entry_coordinator(hass, entry)
+    else:
+        _LOGGER.warning(
+            "Mobile Alerts: No device_id configured in config entry %s",
+            entry.entry_id,
+        )
+        data["entries"][entry.entry_id] = entry
 
     # Forward to platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -59,8 +68,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     # Register services (only once per integration)
-    if DOMAIN not in hass.data or "services_registered" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["services_registered"] = True
+    if not data.get("services_registered"):
+        data["services_registered"] = True
         await _register_services(hass)
 
     return True
@@ -74,7 +83,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     if unload_ok:
-        hass.data[DOMAIN]["entries"].pop(entry.entry_id, None)
+        await async_unload_entry_coordinator(hass, entry)
 
     return unload_ok
 

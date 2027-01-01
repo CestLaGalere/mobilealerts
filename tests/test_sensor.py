@@ -16,10 +16,10 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import DOMAIN
+from custom_components.mobile_alerts.coordinator import MobileAlertsCoordinator
 from custom_components.mobile_alerts.sensor import (
     MEASUREMENT_TYPE_MAP,
     MobileAlertsBatterySensor,
-    MobileAlertsCoordinator,
     MobileAlertsHumiditySensor,
     MobileAlertsLastSeenSensor,
     MobileAlertsTemperatureSensor,
@@ -207,10 +207,90 @@ async def test_battery_sensor_no_lowbattery_field(
     )
     sensor.extract_reading()
 
-    # Should default to "OK" when no lowbattery field
-    assert sensor._attr_native_value == "OK"
+    # Missing battery information must not be reported as OK
+    assert sensor._attr_native_value is None
     assert sensor._attr_available
-    assert sensor._attr_icon == "mdi:battery"  # Normal battery icon
+    assert sensor._attr_icon == "mdi:battery-unknown"
+
+
+@pytest.mark.asyncio
+async def test_battery_sensor_device_level_lowbattery(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """Root-level lowbattery flag and measurement.lb are supported (#60)."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "lowbattery": True,
+        "measurement": {"lb": True, "ts": 1699000000, "t1": 16.5},
+    }
+
+    sensor = MobileAlertsBatterySensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+    sensor.extract_reading()
+
+    assert sensor._attr_native_value == "Low"
+    assert sensor._attr_icon == "mdi:battery-low"
+    assert sensor._attr_available
+
+
+@pytest.mark.asyncio
+async def test_battery_sensor_measurement_lb(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """measurement.lb is used when root lowbattery is absent (#60)."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"lb": True, "ts": 1699000000, "t1": 16.5},
+    }
+
+    sensor = MobileAlertsBatterySensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+    sensor.extract_reading()
+
+    assert sensor._attr_native_value == "Low"
+    assert sensor._attr_icon == "mdi:battery-low"
+
+
+@pytest.mark.asyncio
+async def test_battery_sensor_explicit_false_is_ok(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """Explicit false from root or measurement.lb reports OK."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "lowbattery": False,
+        "measurement": {"lb": False, "ts": 1699000000, "t1": 16.5},
+    }
+
+    sensor = MobileAlertsBatterySensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+    sensor.extract_reading()
+
+    assert sensor._attr_native_value == "OK"
+    assert sensor._attr_icon == "mdi:battery"
+
+
+@pytest.mark.asyncio
+async def test_battery_sensor_malformed_value_is_unknown(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """Malformed battery values report unknown instead of OK."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"lb": "maybe", "ts": 1699000000, "t1": 16.5},
+    }
+
+    sensor = MobileAlertsBatterySensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+    sensor.extract_reading()
+
+    assert sensor._attr_native_value is None
+    assert sensor._attr_icon == "mdi:battery-unknown"
+    assert sensor._attr_available
 
 
 @pytest.mark.asyncio
@@ -566,3 +646,28 @@ async def test_co2_sensor_initialization(sample_device_info):
 
     sensor._attr_native_value = "not a number"
     assert sensor.native_value is None
+
+
+@pytest.mark.asyncio
+async def test_sensor_marks_retained_reading_as_stale(
+    mock_coordinator, sample_device, sample_device_info
+):
+    """Entities expose whether their reading is retained/stale (#62)."""
+    sample_reading = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"t1": 21.0, "ts": 1699000000},
+    }
+    mock_coordinator.get_reading.return_value = sample_reading
+    mock_coordinator.is_stale.return_value = True
+
+    sensor = MobileAlertsTemperatureSensor(
+        mock_coordinator, sample_device, sample_device_info
+    )
+    sensor.extract_reading()
+
+    assert sensor._attr_extra_state_attributes["data_stale"] is True
+    assert "data_stale" not in sample_reading
+
+    mock_coordinator.is_stale.return_value = False
+    sensor.extract_reading()
+    assert sensor._attr_extra_state_attributes["data_stale"] is False

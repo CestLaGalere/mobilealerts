@@ -12,6 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from .api import ApiError, MobileAlertsApi
 from .const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
 from .device import find_all_matching_models
+from .runtime import store_pending_seed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -149,36 +150,9 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 # Update coordinator with the already-fetched device data
                                 # This prevents entities from being "unavailable" and avoids an extra API call
                                 # which helps respect the rate limit (max 3 req/min/device)
-                                try:
-                                    _LOGGER.debug(
-                                        "Seeding coordinator with device data for %s",
-                                        device_id,
-                                    )
-                                    from .const import DOMAIN
-
-                                    hass = self.hass
-                                    if (
-                                        DOMAIN in hass.data
-                                        and "coordinators" in hass.data[DOMAIN]
-                                    ):
-                                        coordinators = hass.data[DOMAIN]["coordinators"]
-                                        phone_id = "ui_devices"
-                                        if phone_id in coordinators:
-                                            coordinator = coordinators[phone_id]
-                                            # Directly seed the coordinator with the data we already fetched
-                                            # This avoids another API call and respects rate limits
-                                            if device_data:
-                                                coordinator._api._data = [device_data]
-                                                _LOGGER.debug(
-                                                    "Coordinator seeded with device data for %s",
-                                                    device_id,
-                                                )
-                                except Exception as err:  # noqa: BLE001
-                                    _LOGGER.warning(
-                                        "Could not seed coordinator with device data for %s: %s. "
-                                        "Data will be available after the next scheduled update.",
-                                        device_id,
-                                        err,
+                                if device_data:
+                                    store_pending_seed(
+                                        self.hass, device_id, device_data
                                     )
 
                                 return entry
@@ -265,31 +239,10 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             )
 
-            # Update coordinator with the already-fetched device data
-            try:
-                _LOGGER.debug(
-                    "Seeding coordinator with device data for %s",
-                    device_id,
-                )
-                from .const import DOMAIN
-
-                hass = self.hass
-                if DOMAIN in hass.data and "coordinators" in hass.data[DOMAIN]:
-                    coordinators = hass.data[DOMAIN]["coordinators"]
-                    phone_id = "ui_devices"
-                    if phone_id in coordinators:
-                        coordinator = coordinators[phone_id]
-                        if self._device_data:
-                            coordinator.data[device_id] = self._device_data
-                            _LOGGER.debug(
-                                "Updated coordinator data for device %s",
-                                device_id,
-                            )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.warning(
-                    "Failed to seed coordinator: %s (non-critical)",
-                    err,
-                )
+            # Seed setup with the already-fetched device data to avoid an
+            # extra API call (rate limit: max 3 req/min/device).
+            if self._device_data:
+                store_pending_seed(self.hass, device_id, self._device_data)
 
             return entry
 
